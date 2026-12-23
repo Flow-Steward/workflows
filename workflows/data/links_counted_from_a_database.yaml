@@ -1,0 +1,136 @@
+schema_version: platform.workflow_bundle.v2
+kind: workflow_bundle
+metadata:
+  exported_at: '2026-12-22T23:08:20+00:00'
+  exported_by: admin
+  source_workflow_id: links_counted_from_a_database
+  portability_kind: workflow_bundle
+  flow_steward_version: 0.9.43
+  triggers: []
+workflows:
+- workflow_id: links_counted_from_a_database
+  version: 1.0.0
+  display_name: Links between cards, counted from a database
+  description: Count in your database what goes together, such as parts used in one
+    job or products on one receipt, and link the cards of a knowledge base by it.
+    Links that come about as often as by chance are left out, so a popular card is
+    not linked to everything. The new links replace those of the run before; links
+    people wrote stay. After the import choose the two saved queries, the knowledge
+    base and the kind of link, and add a schedule. Requires a database connection.
+  trigger: {}
+  settings:
+    callable:
+      enabled: true
+      input_mode: fields
+      input_schema: {}
+      strict_inputs: true
+      expected_inputs: []
+      expected_outputs:
+      - name: links
+        type: object
+        label: Links saved
+        required: true
+      trigger_channels:
+      - ui
+      - api
+      - mcp
+      - schedule
+    portability:
+      import_state: draft
+  participants: []
+  tags: []
+  steps:
+  - step_id: count_cases
+    step_kind: dataset_query
+    display_name: Count all cases
+    optional: false
+    override:
+      dataset_query:
+        params: {}
+        row_limit: 10
+        query_version: 1
+        result_target: state.total
+        query_template_id: c252fc20-2b4e-4be0-ae01-9a97cb3b1367
+  - step_id: count_pairs
+    step_kind: dataset_query
+    display_name: Count the pairs
+    optional: false
+    override:
+      dataset_query:
+        params:
+          all_cases: state.total.rows.0.all_cases
+        row_limit: 1000
+        query_version: 2
+        result_target: state.pairs
+        query_template_id: 5a2fb90f-548e-4bcf-9021-28812377bbf5
+  - step_id: save_links
+    step_kind: knowledge_base
+    display_name: Save the links
+    optional: false
+    override:
+      knowledge_base:
+        link:
+          to: other_key
+          from: first_key
+          cases: cases
+          strength: strength
+        links: state.pairs
+        action: save_links
+        link_kind: Bought together with
+        min_strength: 1.2
+        result_target: state.outputs.links
+        base_ids: []
+  - step_id: done
+    step_kind: stop_success
+    display_name: Done
+    optional: false
+    override:
+      stop_success:
+        message: Done
+  groups: []
+  for_each: []
+  execution_graph:
+    edges:
+    - rework: false
+      source:
+        id: count_cases
+        kind: step
+      target:
+        id: count_pairs
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: count_pairs
+        kind: step
+      target:
+        id: save_links
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: save_links
+        kind: step
+      target:
+        id: done
+        kind: step
+      outcome:
+        name: success
+    entry:
+      id: count_cases
+      kind: step
+    schema_version: 1
+dependencies:
+  agents: []
+  skills: []
+  tools: []
+  child_workflows: []
+  published_blocks: []
+  extensions: []
+  project_connections: []
+import_hints:
+  default_enabled: false
+  import_state: draft
+  conflict_policy: rename_workflow

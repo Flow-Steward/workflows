@@ -1,0 +1,113 @@
+# New GitLab release: prepare the system description
+
+When a release is out, this workflow compares it with the published description of the system in
+**Company knowledge**, updates the cards that are out of date and leaves one draft. A person
+publishes it when the release is installed. The workflow never publishes and never writes to GitLab.
+
+## Before you start
+
+- The system is described in a knowledge base of the kind System. The first description is made by an
+  assistant with access to the code (skill `flow-steward-describe-system`). Its revision must be a tag
+  or a commit of this repository, because the comparison starts there.
+- In the menu of that base, under **Use in workflows**, allow workflows to read and update it.
+
+## Setup
+
+1. Choose the knowledge base in every Knowledge Base step.
+2. Make a project access token with the role Reporter and the scope `read_api` and nothing else.
+   For your own GitLab server change the address in **Compare the release with the description**.
+   In the workflow, save it as the value of the input **Token that may only read the repository**. It is
+   stored as a secret and never shown again.
+3. Enable the agents **Out-of-date card finder** and **System description updater**, and choose a model for
+   them, or a default model in the settings of the project.
+   **This model receives the changed code of the folders you name, and the cards.** Use one that your
+   company allows to read the code. The agents have no tools and cannot act on anything in the code.
+4. Set **Folders to compare** to the parts the description covers, for example `db/, src/orders/`.
+   Everything outside is not read by the model. Leave out generated files.
+5. Add an incoming webhook with a shared secret in the header `X-Gitlab-Token`. Flow Steward makes the
+   secret and shows it once: copy it for step 6. Match the fields:
+
+   | Input | A new release | A push to the main branch |
+   |---|---|---|
+   | Project ID | `body.project.id` | `body.project.id` |
+   | New revision | `body.tag` | `body.after` |
+   | What happened | `body.action` | `body.ref` |
+   | When it happened | `body.released_at` | leave it empty |
+
+   **Start only when this happened** is `create` for releases. For a push write `refs/heads/main`.
+6. In GitLab open **Settings → Webhooks**, paste the address, put the secret in **Secret token**, and
+   select only the event you want.
+7. To hear about a finished run, add a **Send notification** rule. When not all employees can read the
+   base, the notification only says that the run ended; open the run or the draft to see more.
+8. To start it after an installation instead of a release, let your deployment call it as its last step,
+   only when the installation in production succeeded. Add another incoming webhook for this, with a
+   shared secret in the header `X-Deploy-Secret`, and match every input to the field of the same name
+   below. **Start only when this happened** is then `installed`. Use one way to start it, not both.
+
+   ```bash
+   curl --fail-with-body -X POST "$FLOW_STEWARD_WEBHOOK_URL" \
+     -H "Content-Type: application/json" -H "X-Deploy-Secret: $FLOW_STEWARD_WEBHOOK_SECRET" \
+     -d "{\"repository\": \"$CI_PROJECT_ID\", \"revision\": \"$CI_COMMIT_SHA\", \"event\": \"installed\", \"happened_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+   ```
+
+   Keep the address and the secret as protected secrets of GitLab CI/CD. A failed call must not undo the
+   installation: let this step fail alone.
+
+## What happens
+
+| Release | Result |
+|---|---|
+| A new column, status or rule | One draft with the changed cards and the new revision. When the code does not say what a new column means, the draft asks you |
+| Only formatting, comments, tests or other folders | Nothing: no draft and no message |
+| Something new that no card describes, or something described is gone | A note for you. No card is made up or removed |
+| Too much to compare, or a diff that GitLab cuts | No draft. The run asks for a full analysis by an assistant with access to the code |
+| A token that is no longer valid, or an unknown revision | No draft. The run says what to check |
+| The base has more cards than one run can list | No draft. The run asks for a full analysis |
+| Another release before you published | It is added to the same draft. What you corrected in the draft stays |
+| A change that a later release took back | Its card leaves the draft. What you corrected in it stays, and the run names it |
+| The same release again, or an older one that arrives late, also when the newer one changed no card | Nothing |
+| A time more than an hour in the future | The run fails and says so, and nothing is changed or remembered |
+| A revision older than the published one | Nothing is changed. The run says so |
+| A card for which the model gives no usable answer, also not on the second try | The other cards are saved. The run names this card, and the draft keeps the revision before: start the workflow again, or correct the card and the revision yourself |
+
+Every run compares with the **published** description, so a release that was skipped is never lost.
+Because of that the difference grows until you publish.
+
+**When it happened** decides which of two releases is the newer one. When it is empty, the date of the
+last commit counts. An installation that goes back to the published revision has no new commit, so
+without this time the draft stays as it is.
+
+A release counts as handled when its run saved a draft, or found that nothing changed. One that failed, asked
+for a full analysis or only left a note for you does not count, so an older release that arrives after it is
+still looked at.
+
+When the run fails because of a time in the future, a clock was wrong: that of the service which sent
+the event, or of the computer that made the last commit. Start the workflow by hand with the same
+revision and the right time in **When it happened**. In GitLab this
+is also a release planned for a later day: start the workflow when it is installed.
+
+## Update a copy you installed before
+
+A newer version of this file does not change a copy you already have. Importing it again makes a
+second workflow beside the first.
+
+**Is your copy the new one?** Open the workflow and find the condition **Is there something for a
+person?**. In the new version its **False** leads to the step **Remember the release as handled**, and
+that step leads to the condition **Did the draft change?**. In an older copy it leads straight to the
+end, and an older release that arrives late can bring a change back.
+
+**With an assistant.** Everything of yours stays: the address and the secret of the webhook, the token,
+the base, the folders and the models. An administrator connects the assistant to Flow Steward, gives it
+the new file and asks:
+
+> Bring my workflow "New GitLab release: prepare the system description" to this file. Change only the steps and the connections that differ. Keep the
+> knowledge base, the token, the inputs, the models and the webhook. Show me the changes before you save.
+
+The change is one new version of the workflow. The version before it is in the **History** of the workflow
+and can be restored.
+
+**By hand.** Import the file as a second workflow and follow the setup above for it, with the same base
+and folders. Then put its address and signing secret into the webhook in GitLab, send a test, and switch the
+old workflow off. Do not leave both on: every release would start twice.
+
+A run that is already going finishes in the version it started with.

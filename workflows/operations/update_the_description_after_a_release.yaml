@@ -1,0 +1,156 @@
+schema_version: platform.workflow_bundle.v2
+kind: workflow_bundle
+metadata:
+  exported_at: '2026-12-22T23:10:44+00:00'
+  exported_by: admin
+  source_workflow_id: update_the_description_after_a_release
+  portability_kind: workflow_bundle
+  flow_steward_version: 0.9.43
+  triggers:
+  - kind: webhook
+workflows:
+- workflow_id: update_the_description_after_a_release
+  version: 1.0.0
+  display_name: 'New release: update the system description'
+  description: 'Remind an administrator to update the description of a system when
+    its new release is out. A webhook of GitHub, GitLab or your build server starts
+    it. After the import add an incoming webhook and match its fields: for a GitHub
+    release, system is body.repository.name, version is body.release.tag_name, link
+    is body.release.html_url and event is body.action, which reads published for a
+    new release. Then add a Send notification rule to the step Write the reminder.
+    No knowledge base step and no model is used.'
+  trigger: {}
+  settings:
+    callable:
+      enabled: true
+      input_mode: fields
+      input_schema: {}
+      strict_inputs: false
+      expected_inputs:
+      - name: system
+        type: text
+        label: System
+        required: true
+      - name: version
+        type: text
+        label: Version
+        required: true
+      - name: link
+        type: text
+        label: Link to the release
+        required: false
+      - name: event
+        type: text
+        label: What happened to the release
+        required: true
+      expected_outputs:
+      - name: reminder
+        type: paragraph
+        label: Reminder
+        required: false
+      trigger_channels:
+      - ui
+      - api
+      - mcp
+      - webhook
+    portability:
+      import_state: draft
+    participants: []
+  participants: []
+  tags: []
+  steps:
+  - step_id: published
+    step_kind: if
+    display_name: Is it a published release?
+    optional: false
+    override:
+      if:
+        condition: state.inputs.event == published
+  - step_id: remind
+    step_kind: template
+    display_name: Write the reminder
+    optional: false
+    override:
+      template:
+        text: '{{ system }} {{ version }} is released. Update its description in Company
+          knowledge: ask the assistant with access to the code to “update the description
+          of {{ system }} to {{ version }}”, and publish the draft when the release
+          is installed.{% if link %}
+
+          {{ link }}{% endif %}'
+        format: text
+        inputs:
+        - name: system
+          type: text
+          source: state.inputs.system
+          required: true
+        - name: version
+          type: text
+          source: state.inputs.version
+          required: true
+        - name: link
+          type: text
+          source: state.inputs.link
+          required: false
+        result_target: state.outputs.reminder
+  - step_id: reminded
+    step_kind: stop_success
+    display_name: Reminder written
+    optional: false
+    override:
+      stop_success:
+        message: Reminder written
+  - step_id: nothing
+    step_kind: stop_success
+    display_name: Nothing to do
+    optional: false
+    override:
+      stop_success:
+        message: Not a published release, nothing to do
+  groups: []
+  for_each: []
+  execution_graph:
+    edges:
+    - rework: false
+      source:
+        id: published
+        kind: step
+      target:
+        id: remind
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: published
+        kind: step
+      target:
+        id: nothing
+        kind: step
+      outcome:
+        name: 'false'
+    - rework: false
+      source:
+        id: remind
+        kind: step
+      target:
+        id: reminded
+        kind: step
+      outcome:
+        name: success
+    entry:
+      id: published
+      kind: step
+    schema_version: 1
+dependencies:
+  agents: []
+  skills: []
+  tools: []
+  child_workflows: []
+  published_blocks: []
+  extensions: []
+  project_connections: []
+import_hints:
+  default_enabled: false
+  import_state: draft
+  conflict_policy: rename_workflow

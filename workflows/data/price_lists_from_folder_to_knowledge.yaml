@@ -1,0 +1,656 @@
+schema_version: platform.workflow_bundle.v2
+kind: workflow_bundle
+metadata:
+  exported_at: '2026-12-22T21:45:02+00:00'
+  exported_by: admin
+  source_workflow_id: price_lists_from_folder_to_knowledge
+  portability_kind: workflow_bundle
+  flow_steward_version: 0.9.43
+  triggers: []
+workflows:
+- workflow_id: price_lists_from_folder_to_knowledge
+  version: 1.0.0
+  display_name: Price lists from a folder to knowledge cards
+  description: Read new and changed Excel price lists from an FTP, SFTP, S3 or Dropbox
+    folder and keep the cards of a knowledge base the same. Unchanged files are not
+    fetched, changed rows update their cards, and a row that is gone from its price
+    list unpublishes its card. When a file replaces another one that is gone from
+    the folder, such as the list of the next month, its rows continue the same cards.
+    No model is needed. Each file needs the columns Code,
+    Name, Text and Price in its first row. After the import choose the connection,
+    the knowledge base and the card type, match the price field, and add a schedule.
+    Requires the File Transfer extension.
+  trigger: {}
+  settings:
+    callable:
+      enabled: true
+      input_mode: fields
+      input_schema: {}
+      strict_inputs: true
+      expected_inputs: []
+      expected_outputs:
+      - name: loaded
+        type: array
+        label: Files loaded
+        required: true
+      - name: failed
+        type: array
+        label: Files that failed
+        required: true
+      trigger_channels:
+      - ui
+      - api
+      - mcp
+      - schedule
+    portability:
+      import_state: draft
+  participants: []
+  tags: []
+  steps:
+  - step_id: start
+    step_kind: set_variable
+    display_name: Start with empty lists
+    optional: false
+    override:
+      set_variable:
+        assignments:
+          state.outputs.failed: []
+          state.outputs.loaded: []
+  - step_id: first_look
+    step_kind: connector
+    display_name: List the folder
+    connector_id: extension.flowsteward.file-transfer
+    connector_install_id: d47a5c7b-a608-477f-a583-61eff2ffc2bb
+    input_mapping_jsonb:
+      path: literal:.
+      limit: 500
+      name_glob: literal:*.xlsx
+    output_mapping_jsonb:
+      files: state.first_look.files
+      truncated: state.first_look.truncated
+    connection_binding_jsonb:
+      connection_id: conn_37e345c8155049e6
+    optional: false
+    override:
+      connector:
+        extension_id: flowsteward.file-transfer
+        operation_id: list_files
+  - step_id: pause
+    step_kind: wait
+    display_name: Wait a minute
+    optional: false
+    override:
+      wait:
+        duration_ms: 60000
+  - step_id: list_folder
+    step_kind: connector
+    display_name: List the folder again
+    connector_id: extension.flowsteward.file-transfer
+    connector_install_id: d47a5c7b-a608-477f-a583-61eff2ffc2bb
+    input_mapping_jsonb:
+      path: literal:.
+      limit: 500
+      name_glob: literal:*.xlsx
+    output_mapping_jsonb:
+      files: state.folder.files
+      truncated: state.folder.truncated
+    connection_binding_jsonb:
+      connection_id: conn_37e345c8155049e6
+    optional: false
+    override:
+      connector:
+        extension_id: flowsteward.file-transfer
+        operation_id: list_files
+  - step_id: new_files
+    step_kind: knowledge_base
+    display_name: Find new and changed files
+    optional: false
+    override:
+      knowledge_base:
+        action: compare
+        earlier: state.first_look.files
+        records: state.folder.files
+        sync_set: files *.xlsx
+        full_list: false
+        record_key: name
+        result_target: state.outputs.files
+        base_ids: []
+  - step_id: fetch
+    step_kind: connector
+    for_each_id: each_file
+    display_name: Fetch the file
+    connector_id: extension.flowsteward.file-transfer
+    connector_install_id: d47a5c7b-a608-477f-a583-61eff2ffc2bb
+    input_mapping_jsonb:
+      path: state.file.record.name
+    output_mapping_jsonb:
+      artifact_handle: state.fetched.artifact_handle
+      source_filename: state.fetched.source_filename
+    connection_binding_jsonb:
+      connection_id: conn_37e345c8155049e6
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      connector:
+        extension_id: flowsteward.file-transfer
+        operation_id: fetch_file
+  - step_id: read_file
+    step_kind: tabular_feed
+    for_each_id: each_file
+    display_name: Read the workbook
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      tabular_feed:
+        input:
+          artifact_handle: state.fetched.artifact_handle
+        options:
+          format: xlsx
+          row_numbers: true
+        operation: read
+        result_target: state.table
+  - step_id: from_top
+    step_kind: set_variable
+    for_each_id: each_file
+    display_name: Start from its first row
+    optional: false
+    override:
+      set_variable:
+        assignments:
+          state.offset: 0
+          state.changes:
+            seen: []
+          state.nothing: []
+  - step_id: read_rows
+    step_kind: tabular_feed
+    for_each_id: each_file
+    display_name: Read the next 1000 rows
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      tabular_feed:
+        input:
+          dataset_handle: state.table.dataset_handle
+        limit: 1000
+        offset: state.offset
+        operation: read_rows
+        result_target: state.rows
+  - step_id: changes
+    step_kind: knowledge_base
+    for_each_id: each_file
+    display_name: Find new and changed rows
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      knowledge_base:
+        seen: state.changes.seen
+        action: compare
+        records: state.rows
+        sync_set: prices in {{ state.file.key }}
+        full_list: false
+        record_key: Code
+        result_target: state.changes
+        base_ids: []
+  - step_id: save
+    step_kind: knowledge_base
+    for_each_id: each_file
+    display_name: Save the cards as a draft
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      knowledge_base:
+        card:
+          title: Name
+          fields:
+            price: Price
+          card_key: Code
+          description: Text
+        action: save_draft
+        original:
+          file: state.fetched.artifact_handle
+          name: '{{ state.file.record.name }}'
+        completes: state.file
+        comparison: state.changes
+        entity_type: Tool
+        result_target: state.saved
+        base_ids: []
+  - step_id: next_rows
+    step_kind: set_variable
+    for_each_id: each_file
+    display_name: Note where to read on
+    optional: false
+    override:
+      set_variable:
+        assignments:
+          state.offset:
+            source: state.rows.next_offset
+  - step_id: more_rows
+    step_kind: if
+    for_each_id: each_file
+    display_name: Are there more rows?
+    optional: false
+    override:
+      if:
+        condition: state.offset != null
+  - step_id: compare_all
+    step_kind: knowledge_base
+    for_each_id: each_file
+    display_name: Find rows that are gone
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      knowledge_base:
+        seen: state.changes.seen
+        action: compare
+        records: state.nothing
+        sync_set: prices in {{ state.file.key }}
+        full_list: true
+        record_key: Code
+        result_target: state.last
+        base_ids: []
+  - step_id: save_gone
+    step_kind: knowledge_base
+    for_each_id: each_file
+    display_name: Take their cards out in the draft
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      knowledge_base:
+        card:
+          title: Name
+          fields:
+            price: Price
+          card_key: Code
+          description: Text
+        action: save_draft
+        completes: state.file
+        comparison: state.last
+        entity_type: Tool
+        result_target: state.saved
+        base_ids: []
+  - step_id: publish
+    step_kind: knowledge_base
+    for_each_id: each_file
+    display_name: Publish the cards
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      knowledge_base:
+        draft: state.saved
+        action: publish
+        result_target: state.published
+        base_ids: []
+  - step_id: note_done
+    step_kind: collect
+    for_each_id: each_file
+    display_name: Note the file as loaded
+    optional: false
+    override:
+      collect:
+        source: state.file.key
+        target: state.outputs.loaded
+  - step_id: note_failed
+    step_kind: collect
+    for_each_id: each_file
+    display_name: Note the file as failed
+    optional: false
+    override:
+      collect:
+        source: state.file.key
+        target: state.outputs.failed
+  - step_id: any_failed
+    step_kind: if
+    display_name: Did any file fail?
+    optional: false
+    override:
+      if:
+        condition: state.outputs.failed.0 != null
+  - step_id: failed
+    step_kind: stop_fail
+    display_name: Some files failed
+    optional: false
+    override:
+      stop_fail:
+        message: Some files were not read. The steps "Note the file as failed" of this
+          run name them. The next run tries again.
+  - step_id: done
+    step_kind: stop_success
+    display_name: Done
+    optional: false
+    override:
+      stop_success:
+        message: Done
+  groups: []
+  for_each:
+  - for_each_id: each_file
+    group_id: null
+    display_name: each_file
+    over: state.outputs.files.to_write
+    item_name: file
+    index_name: null
+    body:
+      kind: sequence
+      entry:
+        id: fetch
+        kind: step
+  execution_graph:
+    edges:
+    - rework: false
+      source:
+        id: start
+        kind: step
+      target:
+        id: first_look
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: first_look
+        kind: step
+      target:
+        id: pause
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: pause
+        kind: step
+      target:
+        id: list_folder
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: list_folder
+        kind: step
+      target:
+        id: new_files
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: new_files
+        kind: step
+      target:
+        id: each_file
+        kind: for_each
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: fetch
+        kind: step
+      target:
+        id: read_file
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: read_file
+        kind: step
+      target:
+        id: from_top
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: from_top
+        kind: step
+      target:
+        id: read_rows
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: read_rows
+        kind: step
+      target:
+        id: changes
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: changes
+        kind: step
+      target:
+        id: save
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: save
+        kind: step
+      target:
+        id: next_rows
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: next_rows
+        kind: step
+      target:
+        id: more_rows
+        kind: step
+      outcome:
+        name: success
+    - rework: true
+      source:
+        id: more_rows
+        kind: step
+      target:
+        id: read_rows
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: more_rows
+        kind: step
+      target:
+        id: compare_all
+        kind: step
+      outcome:
+        name: 'false'
+    - rework: false
+      source:
+        id: compare_all
+        kind: step
+      target:
+        id: save_gone
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: save_gone
+        kind: step
+      target:
+        id: publish
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: compare_all
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: save_gone
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: publish
+        kind: step
+      target:
+        id: note_done
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: fetch
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: read_file
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: read_rows
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: changes
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: save
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: publish
+        kind: step
+      target:
+        id: note_failed
+        kind: step
+      outcome:
+        name: error
+    - rework: false
+      source:
+        id: note_done
+        kind: step
+      target:
+        kind: for_each_exit
+        lane_id: null
+        for_each_id: each_file
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: note_failed
+        kind: step
+      target:
+        kind: for_each_exit
+        lane_id: null
+        for_each_id: each_file
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: each_file
+        kind: for_each
+      target:
+        id: any_failed
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: any_failed
+        kind: step
+      target:
+        id: failed
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: any_failed
+        kind: step
+      target:
+        id: done
+        kind: step
+      outcome:
+        name: 'false'
+    entry:
+      id: start
+      kind: step
+    schema_version: 1
+dependencies:
+  agents: []
+  skills: []
+  tools: []
+  child_workflows: []
+  published_blocks: []
+  extensions:
+  - install_id: d47a5c7b-a608-477f-a583-61eff2ffc2bb
+    display_name: File Transfer
+    required: true
+    sources:
+    - first_look.connector_install_id
+    - list_folder.connector_install_id
+    - fetch.connector_install_id
+    - workflow_runtime_dependencies
+    metadata:
+      dependency_kind: extension_install
+    enabled: true
+    extension_id: flowsteward.file-transfer
+    version: 0.3.21
+  project_connections:
+  - connection_ref: conn_37e345c8155049e6
+    display_name: conn_37e345c8155049e6
+    required: true
+    sources:
+    - first_look.connection_binding
+    - list_folder.connection_binding
+    - fetch.connection_binding
+    - workflow_runtime_dependencies
+    metadata:
+      extension_id: flowsteward.file-transfer
+import_hints:
+  default_enabled: false
+  import_state: draft
+  conflict_policy: rename_workflow
