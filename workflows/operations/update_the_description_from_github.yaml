@@ -1,7 +1,7 @@
 schema_version: platform.workflow_bundle.v2
 kind: workflow_bundle
 metadata:
-  exported_at: '2026-12-23T13:14:40+00:00'
+  exported_at: '2026-12-24T11:34:41+00:00'
   exported_by: admin
   source_workflow_id: update_the_description_from_github
   portability_kind: workflow_bundle
@@ -101,6 +101,49 @@ workflows:
         card_id: state.systems.cards.0.card_id
         result_target: state.system
         base_ids: []
+  - step_id: find_commit
+    step_kind: http_request
+    display_name: Find the commit of the release
+    error_policy:
+      on_error: route_to_step
+    optional: false
+    override:
+      http_request:
+        url: https://api.github.com/repos/{{ state.inputs.repository }}/commits
+        method: GET
+        headers:
+          Accept: application/vnd.github+json
+        auth_ref: '{{ state.inputs.token }}'
+        auth_mode: bearer
+        query_params:
+          sha: '{{ state.inputs.revision }}'
+          per_page: '1'
+        response_target: state.tip
+        timeout_seconds: 60
+        expected_statuses:
+        - 200
+        max_response_bytes: 5242880
+  - step_id: commit
+    step_kind: template
+    display_name: Take its full name
+    optional: false
+    override:
+      template:
+        text: '{{ tip[0].sha }}'
+        format: text
+        inputs:
+        - name: tip
+          type: array
+          source: state.tip
+          required: true
+        result_target: state.commit
+  - step_id: has_commit
+    step_kind: if
+    display_name: Is there such a commit?
+    optional: false
+    override:
+      if:
+        condition: state.tip.0 != null
   - step_id: read_changes
     step_kind: http_request
     display_name: Compare the release with the description
@@ -110,7 +153,7 @@ workflows:
     override:
       http_request:
         url: https://api.github.com/repos/{{ state.inputs.repository }}/compare/{{
-          state.system.standard.manifest.revision }}...{{ state.inputs.revision }}
+          state.system.standard.manifest.revision }}...{{ state.commit }}
         method: GET
         headers:
           Accept: application/vnd.github+json
@@ -254,6 +297,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.known
+        source_version: state.commit
         base_ids: []
   - step_id: is_late
     step_kind: if
@@ -262,6 +306,13 @@ workflows:
     override:
       if:
         condition: state.known.late == true
+  - step_id: is_conflict
+    step_kind: if
+    display_name: Was another commit of the same time handled before?
+    optional: false
+    override:
+      if:
+        condition: state.known.conflict == true
   - step_id: is_known
     step_kind: if
     display_name: Was it prepared before?
@@ -269,6 +320,16 @@ workflows:
     override:
       if:
         condition: state.known.to_write.0 == null
+  - step_id: remember
+    step_kind: knowledge_base
+    display_name: Remember its time
+    optional: false
+    override:
+      knowledge_base:
+        action: save_draft
+        comparison: state.known
+        result_target: state.saved
+        base_ids: []
   - step_id: is_incomplete
     step_kind: if
     display_name: Is something missing?
@@ -395,6 +456,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.back
+        source_version: state.commit
         replace_waiting: true
         base_ids: []
   - step_id: is_taken_back
@@ -414,6 +476,13 @@ workflows:
         comparison: state.back
         result_target: state.saved
         base_ids: []
+  - step_id: save_nothing_conflict
+    step_kind: if
+    display_name: Was another commit handled meanwhile?
+    optional: false
+    override:
+      if:
+        condition: state.saved.status == conflict
   - step_id: was_taken_back
     step_kind: if
     display_name: Did the draft change?
@@ -615,6 +684,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.card_changes
+        source_version: state.commit
         base_ids: []
   - step_id: save_card
     step_kind: knowledge_base
@@ -703,6 +773,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.card_changes
+        source_version: state.commit
         base_ids: []
   - step_id: save_card_again
     step_kind: knowledge_base
@@ -769,6 +840,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.changes
+        source_version: state.commit
         replace_waiting: true
         base_ids: []
   - step_id: compare_cards
@@ -785,6 +857,7 @@ workflows:
         full_list: false
         record_key: card_key
         result_target: state.changes
+        source_version: state.commit
         replace_waiting: true
         base_ids: []
   - step_id: save
@@ -797,6 +870,13 @@ workflows:
         comparison: state.changes
         result_target: state.saved
         base_ids: []
+  - step_id: save_conflict
+    step_kind: if
+    display_name: Was another commit handled meanwhile?
+    optional: false
+    override:
+      if:
+        condition: state.saved.status == conflict
   - step_id: notice
     step_kind: template
     display_name: Write to the administrator
@@ -1066,6 +1146,71 @@ workflows:
           source: state.system.standard.manifest.revision
           required: true
         result_target: state.notice
+  - step_id: notice_conflict
+    step_kind: template
+    display_name: Say that two commits have the same time
+    optional: false
+    override:
+      template:
+        text: '{{ revision }} of {{ system }} was not prepared. Another commit has
+          exactly the same time, {{ moment }}, and was handled before. The time does
+          not say which of the two is newer, so nothing was changed, and a draft that
+          waits stays as it is.
+
+          {% set other = (saved if saved is defined and saved else known).handled_version
+          -%}{%- set page = tip[0].html_url %}
+
+          Handled before: {{ page|replace(commit, other) if other else ''unknown''
+          }}
+
+          Not prepared: {{ revision }}, {{ page }}
+
+
+          If the one handled before is right, there is nothing to do. If {{ revision
+          }} is the right one, start this workflow by hand with the same values and
+          a later time in “When it happened”, for example the present time. The next
+          release is prepared as usual.'
+        format: text
+        inputs:
+        - name: system
+          type: text
+          source: state.system.title
+          required: true
+        - name: revision
+          type: text
+          source: state.inputs.revision
+          required: true
+        - name: moment
+          type: text
+          source: state.moment
+          required: true
+        - name: commit
+          type: text
+          source: state.commit
+          required: true
+        - name: tip
+          type: array
+          source: state.tip
+          required: true
+        - name: known
+          type: object
+          source: state.known
+          required: true
+        - name: saved
+          type: object
+          source: state.saved
+          required: false
+        result_target: state.notice
+  - step_id: say_conflict
+    step_kind: set_variable
+    display_name: Say what to do
+    optional: false
+    override:
+      set_variable:
+        assignments:
+          state.outputs.result: 'Not prepared: another commit with exactly the same
+            time was handled before. If this one is right, start the workflow by hand
+            with a later time'
   - step_id: say_unread
     step_kind: set_variable
     display_name: Say what to check
@@ -1159,6 +1304,42 @@ workflows:
         id: read_system
         kind: step
       target:
+        id: find_commit
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: find_commit
+        kind: step
+      target:
+        id: has_commit
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: has_commit
+        kind: step
+      target:
+        id: commit
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: has_commit
+        kind: step
+      target:
+        id: notice_unread
+        kind: step
+      outcome:
+        name: 'false'
+    - rework: false
+      source:
+        id: commit
+        kind: step
+      target:
         id: read_changes
         kind: step
       outcome:
@@ -1181,6 +1362,15 @@ workflows:
         kind: step
       outcome:
         name: success
+    - rework: false
+      source:
+        id: find_commit
+        kind: step
+      target:
+        id: notice_unread
+        kind: step
+      outcome:
+        name: error
     - rework: false
       source:
         id: read_changes
@@ -1276,6 +1466,24 @@ workflows:
         id: is_late
         kind: step
       target:
+        id: is_conflict
+        kind: step
+      outcome:
+        name: 'false'
+    - rework: false
+      source:
+        id: is_conflict
+        kind: step
+      target:
+        id: notice_conflict
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: is_conflict
+        kind: step
+      target:
         id: is_known
         kind: step
       outcome:
@@ -1285,7 +1493,7 @@ workflows:
         id: is_known
         kind: step
       target:
-        id: nothing
+        id: remember
         kind: step
       outcome:
         name: 'true'
@@ -1298,6 +1506,15 @@ workflows:
         kind: step
       outcome:
         name: 'false'
+    - rework: false
+      source:
+        id: remember
+        kind: step
+      target:
+        id: save_nothing_conflict
+        kind: step
+      outcome:
+        name: success
     - rework: false
       source:
         id: is_incomplete
@@ -1456,10 +1673,28 @@ workflows:
         id: save_nothing
         kind: step
       target:
-        id: was_taken_back
+        id: save_nothing_conflict
         kind: step
       outcome:
         name: success
+    - rework: false
+      source:
+        id: save_nothing_conflict
+        kind: step
+      target:
+        id: notice_conflict
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: save_nothing_conflict
+        kind: step
+      target:
+        id: was_taken_back
+        kind: step
+      outcome:
+        name: 'false'
     - rework: false
       source:
         id: was_taken_back
@@ -1765,10 +2000,28 @@ workflows:
         id: save
         kind: step
       target:
-        id: notice
+        id: save_conflict
         kind: step
       outcome:
         name: success
+    - rework: false
+      source:
+        id: save_conflict
+        kind: step
+      target:
+        id: notice_conflict
+        kind: step
+      outcome:
+        name: 'true'
+    - rework: false
+      source:
+        id: save_conflict
+        kind: step
+      target:
+        id: notice
+        kind: step
+      outcome:
+        name: 'false'
     - rework: false
       source:
         id: notice
@@ -1871,6 +2124,24 @@ workflows:
     - rework: false
       source:
         id: say_unread
+        kind: step
+      target:
+        id: done
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: notice_conflict
+        kind: step
+      target:
+        id: say_conflict
+        kind: step
+      outcome:
+        name: success
+    - rework: false
+      source:
+        id: say_conflict
         kind: step
       target:
         id: done

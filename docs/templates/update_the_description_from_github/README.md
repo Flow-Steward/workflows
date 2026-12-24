@@ -67,6 +67,7 @@ publishes it when the release is installed. The workflow never publishes and nev
 | Another release before you published | It is added to the same draft. What you corrected in the draft stays |
 | A change that a later release took back | Its card leaves the draft. What you corrected in it stays, and the run names it |
 | The same release again, or an older one that arrives late, also when the newer one changed no card | Nothing |
+| Another commit with exactly the same time as the one handled before | Nothing is changed. The run says which commit was handled, which one was not, and what to do |
 | A time more than an hour in the future | The run fails and says so, and nothing is changed or remembered |
 | A revision older than the published one | Nothing is changed. The run says so |
 | A card for which the model gives no usable answer, also not on the second try | The other cards are saved. The run names this card, and the draft keeps the revision before: start the workflow again, or correct the card and the revision yourself |
@@ -77,6 +78,14 @@ Because of that the difference grows until you publish.
 **When it happened** decides which of two releases is the newer one. When it is empty, the date of the
 last commit counts. An installation that goes back to the published revision has no new commit, so
 without this time the draft stays as it is.
+
+**Two commits with exactly the same time.** The time cannot say which of them is newer, so the one that was
+handled first stays, and the run names both. If that one is right, there is nothing to do. If the other one
+is right, start the workflow by hand: open it in the builder, press **Test Run**, fill in the same
+repository and event, the tag or commit in **New revision** and a later time in **When it happened**, for
+example the present time, tick the confirmation and press **Run workflow**. The draft is then prepared for
+it. Later releases are handled as usual. A tag is only a name: the workflow looks up its commit, so the same
+commit under two tags counts as one.
 
 A release counts as handled when its run saved a draft, or found that nothing changed. One that failed, asked
 for a full analysis or only left a note for you does not count, so an older release that arrives after it is
@@ -91,10 +100,11 @@ revision and the right time in **When it happened**.
 A newer version of this file does not change a copy you already have. Importing it again makes a
 second workflow beside the first.
 
-**Is your copy the new one?** Open the workflow and find the condition **Is there something for a
-person?**. In the new version its **False** leads to the step **Remember the release as handled**, and
-that step leads to the condition **Did the draft change?**. In an older copy it leads straight to the
-end, and an older release that arrives late can bring a change back.
+**Is your copy the new one?** Open the workflow and look for the step **Find the commit of the release**.
+A copy without it does not notice two commits with the same time. In the copies made still earlier the
+condition **Is there something for a person?** leads with **False** straight to the end and not to the step
+**Remember the release as handled**, and there an older release that arrives late can bring a change back.
+The new version needs Flow Steward 0.9.43 or later.
 
 **With an assistant.** Everything of yours stays: the address and the secret of the webhook, the token,
 the base, the folders and the models. An administrator connects the assistant to Flow Steward, gives it
